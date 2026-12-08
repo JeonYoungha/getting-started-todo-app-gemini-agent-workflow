@@ -1,0 +1,76 @@
+name: CI Build Promote Publish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: publish-todo-prod
+  cancel-in-progress: false
+
+jobs:
+  build-promote-publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    env:
+      GAR_HOST: asia-northeast3-docker.pkg.dev
+      GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      GCP_ARTIFACT_REPO: ${{ vars.GCP_ARTIFACT_REPO }}
+      IMAGE_NAME: todo-gemini-agent-workflow
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build image and run Dockerfile tests
+        shell: bash
+        run: |
+          if [[ -z "$GCP_PROJECT_ID" || -z "$GCP_ARTIFACT_REPO" ]]; then
+            echo "Set GCP_PROJECT_ID and GCP_ARTIFACT_REPO in repository variables." >&2
+            exit 1
+          fi
+          docker build --target final \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --tag "$IMAGE_NAME:$GITHUB_SHA" .
+
+      - name: Authenticate to Google Cloud with OIDC
+        id: google-auth
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+          create_credentials_file: false
+
+      - name: Sign in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Sign in to Artifact Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.GAR_HOST }}
+          username: oauth2accesstoken
+          password: ${{ steps.google-auth.outputs.access_token }}
+
+      - name: Publish the commit tag and promote it to prod
+        shell: bash
+        run: |
+          ghcr_image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$IMAGE_NAME"
+          gar_image="$GAR_HOST/$GCP_PROJECT_ID/$GCP_ARTIFACT_REPO/$IMAGE_NAME"
+          for image in "$ghcr_image" "$gar_image"; do
+            docker tag "$IMAGE_NAME:$GITHUB_SHA" "$image:$GITHUB_SHA"
+            docker push "$image:$GITHUB_SHA"
+          done
+          for image in "$ghcr_image" "$gar_image"; do
+            docker tag "$image:$GITHUB_SHA" "$image:prod"
+            docker push "$image:prod"
+          done
