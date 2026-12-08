@@ -34,7 +34,7 @@ jobs:
             echo "Set GCP_PROJECT_ID and GCP_ARTIFACT_REPO in repository variables." >&2
             exit 1
           fi
-          docker build --target final \
+          docker build --platform linux/amd64 --provenance=false --target final \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --tag "$IMAGE_NAME:$GITHUB_SHA" .
 
